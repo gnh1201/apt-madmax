@@ -9,6 +9,8 @@ import (
 	"path"
 	"strings"
 	"sync"
+
+	"github.com/ulikunitz/xz"
 )
 
 // checksumStore maps a cache key ("<repo>/<path inside the archive>") to the
@@ -40,24 +42,24 @@ const (
 )
 
 // indexKind tells whether a proxied (cleaned, repo-prefixed) path is an index
-// we can learn checksums from. Only plain and gzip-compressed indexes are
-// supported for now.
+// we can learn checksums from. Plain, gzip and xz compressed indexes are
+// supported.
 func indexKind(p string) int {
 	base := path.Base(p)
 	switch {
-	case base == "Packages" || base == "Packages.gz":
+	case base == "Packages" || base == "Packages.gz" || base == "Packages.xz":
 		return indexDeb
 	case strings.Contains(p, "/binary-") && strings.Contains(p, "/by-hash/SHA256/"):
 		return indexDeb // Acquire-By-Hash: the name is the hash, sniff the content
-	case strings.HasSuffix(base, "primary.xml") || strings.HasSuffix(base, "primary.xml.gz"):
+	case strings.HasSuffix(base, "primary.xml") || strings.HasSuffix(base, "primary.xml.gz") || strings.HasSuffix(base, "primary.xml.xz"):
 		return indexRpm
 	}
 	return indexNone
 }
 
-// maybeGunzip returns a reader that transparently decompresses gzip input.
-// Other compressions (xz, zstd, ...) are reported as unsupported via ok=false.
-func maybeGunzip(r io.Reader) (io.Reader, bool, error) {
+// maybeDecompress returns a reader that transparently decompresses gzip or xz
+// input. Other compressions (zstd, bzip2) are reported as unsupported via ok=false.
+func maybeDecompress(r io.Reader) (io.Reader, bool, error) {
 	br := bufio.NewReader(r)
 	magic, err := br.Peek(6)
 	if err != nil && err != io.EOF {
@@ -70,8 +72,13 @@ func maybeGunzip(r io.Reader) (io.Reader, bool, error) {
 			return nil, false, err
 		}
 		return zr, true, nil
-	case bytes.HasPrefix(magic, []byte{0xfd, '7', 'z', 'X', 'Z', 0x00}),
-		bytes.HasPrefix(magic, []byte{0x28, 0xb5, 0x2f, 0xfd}),
+	case bytes.HasPrefix(magic, []byte{0xfd, '7', 'z', 'X', 'Z', 0x00}):
+		zr, err := xz.NewReader(br)
+		if err != nil {
+			return nil, false, err
+		}
+		return zr, true, nil
+	case bytes.HasPrefix(magic, []byte{0x28, 0xb5, 0x2f, 0xfd}),
 		bytes.HasPrefix(magic, []byte("BZh")):
 		return nil, false, nil
 	}
@@ -82,7 +89,7 @@ func maybeGunzip(r io.Reader) (io.Reader, bool, error) {
 // p is the cleaned request path without the leading slash, e.g.
 // "ubuntu/dists/noble/main/binary-amd64/Packages.gz".
 func (s *checksumStore) learn(p string, kind int, r io.Reader) (int, error) {
-	rd, ok, err := maybeGunzip(r)
+	rd, ok, err := maybeDecompress(r)
 	if err != nil || !ok {
 		return 0, err
 	}
