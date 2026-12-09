@@ -16,11 +16,29 @@ import (
 // checksumStore maps a cache key ("<repo>/<path inside the archive>") to the
 // expected SHA256 learned from the indexes that passed through the proxy.
 type checksumStore struct {
-	mu sync.RWMutex
-	m  map[string]string
+	mu      sync.RWMutex
+	m       map[string]string
+	learned map[string]bool // index keys parsed since this process started
 }
 
-func newChecksumStore() *checksumStore { return &checksumStore{m: map[string]string{}} }
+func newChecksumStore() *checksumStore {
+	return &checksumStore{m: map[string]string{}, learned: map[string]bool{}}
+}
+
+// hasLearned reports whether the index at key was parsed by this process.
+// Until it was, the proxy fetches it without conditional headers so a 304
+// after a restart cannot leave the checksums unlearned.
+func (s *checksumStore) hasLearned(key string) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.learned[key]
+}
+
+func (s *checksumStore) markLearned(key string) {
+	s.mu.Lock()
+	s.learned[key] = true
+	s.mu.Unlock()
+}
 
 func (s *checksumStore) get(key string) (string, bool) {
 	s.mu.RLock()
