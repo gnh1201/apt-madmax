@@ -60,6 +60,7 @@ Copy `config.example.json` to `config.json` and edit it.
 | `max_chunk_attempts` | `3` | Attempts per chunk before the download fails |
 | `chunk_timeout_ms` | `60000` | A chunk request taking longer than this fails and is retried on another mirror |
 | `require_checksum` | `false` | Only cache packages whose SHA256 is known from an index |
+| `max_cache_mb` | `0` (unlimited) | Cache size limit in MiB. When exceeded, the least recently used packages are removed after each new download |
 | `repos` | | Map of repository name → list of mirror base URLs (first one is preferred for indexes) |
 
 Each repository is served under `/<name>/`, e.g. `http://<server>:3142/ubuntu/`.
@@ -126,7 +127,8 @@ Point `baseurl` at the proxy, e.g. `baseurl=http://<server>:3142/rocky/9/BaseOS/
 ## Limitations / TODO
 
 - `zstd` / `bz2` compressed indexes are passed through but not parsed (no checksum learned).
-- Checksums are kept in memory; after a restart they are learned again on the next `apt update`.
+- Checksums are kept in memory. After a restart, the first request for each `Packages` / `primary.xml` index is sent to the mirror without `If-Modified-Since` / `If-None-Match` / `Range`, so the full index is fetched (one-time extra traffic) and the checksums are learned again even if apt already has a current copy.
 - Flat APT repositories (no `dists/`) are not handled for checksum learning.
-- No cache eviction yet.
+- Cache eviction is LRU by file mtime (a cache hit refreshes it) and runs only when `max_cache_mb` is set.
+- The HTTP server uses `ReadHeaderTimeout` 10s, `ReadTimeout` 30s and `IdleTimeout` 120s. There is no `WriteTimeout`, so large packages can stream to slow clients; put it behind a reverse proxy if you expose it to the internet.
 - Index files are not cached (no offline mode).
