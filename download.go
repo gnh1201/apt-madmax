@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -15,7 +16,10 @@ import (
 	"time"
 )
 
-var errNoMirror = errors.New("no healthy mirror left for this file")
+var (
+	errNoMirror = errors.New("no healthy mirror left for this file")
+	errNotFound = errors.New("not found on any mirror")
+)
 
 // chunk is one byte range [off, end] of a split download.
 type chunk struct {
@@ -58,10 +62,11 @@ type download struct {
 }
 
 type probeResult struct {
-	url    string
-	size   int64
-	ranges bool
-	ok     bool
+	url      string
+	size     int64
+	ranges   bool
+	ok       bool
+	notFound bool
 }
 
 // probe sends HEAD to every mirror in parallel. The first mirror in config
@@ -84,10 +89,14 @@ func (s *Server) probe(urls []string) (size int64, all []string, ranged []string
 				return
 			}
 			resp.Body.Close()
+			if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone {
+				res[i].notFound = true
+				return
+			}
 			if resp.StatusCode != http.StatusOK {
 				return
 			}
-			res[i] = probeResult{u, resp.ContentLength, resp.Header.Get("Accept-Ranges") == "bytes", true}
+			res[i] = probeResult{u, resp.ContentLength, resp.Header.Get("Accept-Ranges") == "bytes", true, false}
 		}(i, u)
 	}
 	wg.Wait()
@@ -108,7 +117,13 @@ func (s *Server) probe(urls []string) (size int64, all []string, ranged []string
 		}
 	}
 	if size == -2 {
-		return 0, nil, nil, fmt.Errorf("not found on any mirror")
+		// No mirror has it: 404 if at least one mirror said so, else a mirror error.
+		for _, r := range res {
+			if r.notFound {
+				return 0, nil, nil, errNotFound
+			}
+		}
+		return 0, nil, nil, errNoMirror
 	}
 	return size, all, ranged, nil
 }
@@ -251,7 +266,10 @@ func (d *download) hedge(c *chunk) {
 }
 
 func (s *Server) fetchRange(u string, off, end int64) ([]byte, error) {
-	req, err := http.NewRequest(http.MethodGet, u, nil)
+	// A stalled mirror must not hold a chunk (and its worker) forever.
+	ctx, cancel := context.WithTimeout(context.Background(), s.cfg.chunkTimeout())
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return nil, err
 	}

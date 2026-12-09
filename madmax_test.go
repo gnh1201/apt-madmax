@@ -16,6 +16,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/ulikunitz/xz"
 )
 
 // fakeMirror serves a tiny Debian archive with Range support.
@@ -133,5 +135,64 @@ func TestChecksumMismatchNotCached(t *testing.T) {
 	time.Sleep(300 * time.Millisecond)
 	if _, err := os.Stat(filepath.Join(cache, "deb/pool/main/f/foo/foo_1.0_amd64.deb")); err == nil {
 		t.Fatal("file with wrong SHA256 must not be cached")
+	}
+}
+
+func TestLearnXZIndex(t *testing.T) {
+	var idx bytes.Buffer
+	zw, err := xz.NewWriter(&idx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := strings.Repeat("ab", 32)
+	fmt.Fprintf(zw, "Package: foo\nFilename: pool/main/f/foo/foo_1.0_amd64.deb\nSHA256: %s\n\n", sum)
+	zw.Close()
+	for _, p := range []string{
+		"deb/dists/test/main/binary-amd64/Packages.xz",
+		"deb/dists/test/main/binary-amd64/by-hash/SHA256/" + strings.Repeat("cd", 32),
+	} {
+		cs := newChecksumStore()
+		n, err := cs.learn(p, indexKind(p), bytes.NewReader(idx.Bytes()))
+		if err != nil || n != 1 {
+			t.Fatalf("%s: learned %d, err %v", p, n, err)
+		}
+		if got, _ := cs.get("deb/pool/main/f/foo/foo_1.0_amd64.deb"); got != sum {
+			t.Fatalf("%s: got sum %q", p, got)
+		}
+	}
+}
+
+func TestMissingPackageIs404(t *testing.T) {
+	srv, _, _, _ := setup(t, 1000, false, false)
+	for _, m := range []string{http.MethodGet, http.MethodHead} {
+		req, _ := http.NewRequest(m, srv.URL+"/deb/pool/main/n/nope/nope_1.0_amd64.deb", nil)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusNotFound {
+			t.Fatalf("%s: got %s, want 404", m, resp.Status)
+		}
+	}
+}
+
+func TestHeadDoesNotDownload(t *testing.T) {
+	srv, _, hits, cache := setup(t, 1<<20, false, false)
+	resp, err := http.Head(srv.URL + "/deb/pool/main/f/foo/foo_1.0_amd64.deb")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 200 || resp.ContentLength != 1<<20 {
+		t.Fatalf("HEAD: %s, length %d", resp.Status, resp.ContentLength)
+	}
+	for _, h := range hits {
+		if h.Load() != 0 {
+			t.Fatal("HEAD must not download the file")
+		}
+	}
+	if _, err := os.Stat(filepath.Join(cache, "deb/pool/main/f/foo/foo_1.0_amd64.deb.part")); err == nil {
+		t.Fatal("HEAD must not create a part file")
 	}
 }

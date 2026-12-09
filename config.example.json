@@ -6,6 +6,7 @@
   "workers_per_mirror": 2,
   "hedge_after_ms": 2000,
   "max_chunk_attempts": 3,
+  "chunk_timeout_ms": 60000,
   "require_checksum": false,
   "repos": {
     "ubuntu": [

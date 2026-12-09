@@ -17,12 +17,17 @@ type Config struct {
 	WorkersPerMirror int                 `json:"workers_per_mirror"`
 	HedgeAfterMs     int                 `json:"hedge_after_ms"`
 	MaxChunkAttempts int                 `json:"max_chunk_attempts"`
+	ChunkTimeoutMs   int                 `json:"chunk_timeout_ms"`
 	RequireChecksum  bool                `json:"require_checksum"`
 	Repos            map[string][]string `json:"repos"`
 }
 
 func (c *Config) hedgeAfter() time.Duration {
 	return time.Duration(c.HedgeAfterMs) * time.Millisecond
+}
+
+func (c *Config) chunkTimeout() time.Duration {
+	return time.Duration(c.ChunkTimeoutMs) * time.Millisecond
 }
 
 func (c *Config) applyDefaults() error {
@@ -46,6 +51,9 @@ func (c *Config) applyDefaults() error {
 	}
 	if c.MaxChunkAttempts <= 0 {
 		c.MaxChunkAttempts = 3
+	}
+	if c.ChunkTimeoutMs <= 0 {
+		c.ChunkTimeoutMs = 60000
 	}
 	if len(c.Repos) == 0 {
 		return fmt.Errorf("config: at least one repo with mirrors is required")
