@@ -1,0 +1,21 @@
+{
+  "listen": ":3142",
+  "cache_dir": "./cache",
+  "chunk_size": 1048576,
+  "min_split_size": 4194304,
+  "workers_per_mirror": 2,
+  "hedge_after_ms": 2000,
+  "max_chunk_attempts": 3,
+  "require_checksum": false,
+  "repos": {
+    "ubuntu": [
+      "http://mirror.kakao.com/ubuntu",
+      "http://ftp.kaist.ac.kr/ubuntu",
+      "http://archive.ubuntu.com/ubuntu"
+    ],
+    "debian": [
+      "http://ftp.kr.debian.org/debian",
+      "http://deb.debian.org/debian"
+    ]
+  }
+}
