@@ -3,7 +3,9 @@
 package main
 
 import (
+	"errors"
 	"flag"
+	"fmt"
 	"io"
 	"log"
 	"net"
@@ -95,12 +97,27 @@ func (s *Server) servePackage(w http.ResponseWriter, r *http.Request, key string
 		return
 	}
 	d := s.inflight[key]
+	if d == nil && r.Method == http.MethodHead {
+		// HEAD on a cache miss: answer from the mirrors without downloading.
+		s.mu.Unlock()
+		size, _, _, err := s.probe(urls)
+		if err != nil {
+			http.Error(w, err.Error(), probeStatus(err))
+			return
+		}
+		w.Header().Set("Content-Type", contentTypeFor(key))
+		if size >= 0 {
+			w.Header().Set("Content-Length", fmt.Sprint(size))
+		}
+		w.WriteHeader(http.StatusOK)
+		return
+	}
 	if d == nil {
 		var err error
 		if d, err = s.startDownload(key, dst, urls); err != nil {
 			s.mu.Unlock()
 			log.Printf("fetch %s: %v", key, err)
-			http.Error(w, err.Error(), http.StatusBadGateway)
+			http.Error(w, err.Error(), probeStatus(err))
 			return
 		}
 		s.inflight[key] = d
@@ -112,6 +129,15 @@ func (s *Server) servePackage(w http.ResponseWriter, r *http.Request, key string
 		return
 	}
 	d.serve(w, r, rd)
+}
+
+// probeStatus maps a download start error to the status sent to the client:
+// a file that every mirror reports as missing is a 404 for apt, not a 502.
+func probeStatus(err error) int {
+	if errors.Is(err, errNotFound) {
+		return http.StatusNotFound
+	}
+	return http.StatusBadGateway
 }
 
 var passRequestHeaders = []string{"If-Modified-Since", "If-None-Match", "Range", "Cache-Control"}
