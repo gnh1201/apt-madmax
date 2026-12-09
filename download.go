@@ -379,6 +379,7 @@ func (d *download) finish() {
 		log.Printf("fetch %s failed, not cached: %v", d.key, err)
 	} else {
 		log.Printf("fetch %s cached", d.key)
+		d.srv.maybeEvict()
 	}
 	close(d.finished)
 }

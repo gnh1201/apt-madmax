@@ -8,6 +8,7 @@
   "max_chunk_attempts": 3,
   "chunk_timeout_ms": 60000,
   "require_checksum": false,
+  "max_cache_mb": 0,
   "repos": {
     "ubuntu": [
       "http://mirror.kakao.com/ubuntu",

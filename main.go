@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -26,6 +27,7 @@ type Server struct {
 	sums        *checksumStore
 	mu          sync.Mutex
 	inflight    map[string]*download
+	evicting    atomic.Bool
 }
 
 func newServer(cfg *Config) *Server {
@@ -92,6 +94,8 @@ func (s *Server) servePackage(w http.ResponseWriter, r *http.Request, key string
 	s.mu.Lock()
 	if _, err := os.Stat(dst); err == nil {
 		s.mu.Unlock()
+		now := time.Now()
+		os.Chtimes(dst, now, now) // mtime = last use, for LRU eviction
 		w.Header().Set("Content-Type", contentTypeFor(key))
 		http.ServeFile(w, r, dst) // cache hit (also handles client Range requests)
 		return
@@ -147,6 +151,11 @@ var passResponseHeaders = []string{"Content-Type", "Content-Length", "Last-Modif
 // from the first mirror that answers, so every index comes from one consistent
 // snapshot. Checksums are learned from Packages / primary.xml on the way.
 func (s *Server) proxyIndex(w http.ResponseWriter, r *http.Request, key string, urls []string) {
+	kind := indexKind(key)
+	// The checksum map lives in memory. If this process has not parsed the
+	// index yet (e.g. after a restart), drop the conditional/range headers so
+	// the mirror sends the full index instead of 304 and we can learn from it.
+	fresh := kind != indexNone && r.Method == http.MethodGet && !s.sums.hasLearned(key)
 	var lastErr string
 	for _, u := range urls {
 		req, err := http.NewRequestWithContext(r.Context(), r.Method, u, nil)
@@ -155,6 +164,9 @@ func (s *Server) proxyIndex(w http.ResponseWriter, r *http.Request, key string, 
 			continue
 		}
 		for _, h := range passRequestHeaders {
+			if fresh && h != "Cache-Control" {
+				continue
+			}
 			if v := r.Header.Get(h); v != "" {
 				req.Header.Set(h, v)
 			}
@@ -177,7 +189,6 @@ func (s *Server) proxyIndex(w http.ResponseWriter, r *http.Request, key string, 
 			}
 		}
 		w.WriteHeader(resp.StatusCode)
-		kind := indexKind(key)
 		if r.Method != http.MethodGet || resp.StatusCode != http.StatusOK || kind == indexNone {
 			io.Copy(w, resp.Body)
 			return
@@ -189,8 +200,11 @@ func (s *Server) proxyIndex(w http.ResponseWriter, r *http.Request, key string, 
 			n, err := s.sums.learn(key, kind, pr)
 			if err != nil {
 				log.Printf("index %s: parse: %v", key, err)
-			} else if n > 0 {
-				log.Printf("index %s: learned %d checksums", key, n)
+			} else {
+				s.sums.markLearned(key)
+				if n > 0 {
+					log.Printf("index %s: learned %d checksums", key, n)
+				}
 			}
 			io.Copy(io.Discard, pr)
 		}()
@@ -216,5 +230,14 @@ func main() {
 		log.Printf("repo /%s/ -> %s", name, strings.Join(m, ", "))
 	}
 	log.Printf("apt-madmax listening on %s (cache %s)", cfg.Listen, cfg.CacheDir)
-	log.Fatal(http.ListenAndServe(cfg.Listen, newServer(cfg)))
+	hs := &http.Server{
+		Addr:              cfg.Listen,
+		Handler:           newServer(cfg),
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		IdleTimeout:       120 * time.Second,
+		// No WriteTimeout: large packages are streamed for as long as the
+		// client keeps reading; stalled mirrors are bounded by chunk_timeout_ms.
+	}
+	log.Fatal(hs.ListenAndServe())
 }

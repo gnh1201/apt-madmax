@@ -19,6 +19,7 @@ type Config struct {
 	MaxChunkAttempts int                 `json:"max_chunk_attempts"`
 	ChunkTimeoutMs   int                 `json:"chunk_timeout_ms"`
 	RequireChecksum  bool                `json:"require_checksum"`
+	MaxCacheMB       int64               `json:"max_cache_mb"`
 	Repos            map[string][]string `json:"repos"`
 }
 
